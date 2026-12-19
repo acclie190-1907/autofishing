@@ -5,48 +5,46 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
-import net.minecraft.client.texture.NativeImage;
-import net.minecraft.client.util.ScreenshotRecorder;
 import net.minecraft.text.Style;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.Identifier;
 import org.lwjgl.glfw.GLFW;
 
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
 /**
- * Auto Fishing cho Minecraft 1.21.11 (Fabric, Yarn).
- * Doc framebuffer -> tim cham do (di chuyen) + bieu tuong cam (muc tieu) -> trung thi chuot phai.
- * Phim V: bat/tat.
+ * Auto Fishing cho Minecraft 1.21.11 (Fabric, Yarn) - doc truc tiep title cua server, KHONG chup anh.
+ * Hang bieu tuong la cac ky tu U+25CF trong title; mau FF763A (cam) va FF0202 (do) la hai cham dac biet.
+ * Cham CAM la con tro (di chuyen), cham DO la muc tieu (dich). Cam trung/sap toi do -> chuot phai.
+ * Trai tim chi la so co hoi giat truot con lai.
+ * Phim V: bat/tat. Phim O: che do do (in title ra chat de kiem tra).
  */
 public class AutoFishing implements ClientModInitializer {
 
     // ===== Cau hinh =====
-    static final double X0 = 0.24, X1 = 0.76, Y0 = 0.34, Y1 = 0.50; // vung quet (ti le man hinh)
-    static final int    STRIDE = 1;
-    static final int    DOWNSCALE = 2;       // chup anh nho di 2 lan cho nhe
-    static final int    SCAN_EVERY_TICKS = 1; // neu van lag: dat 2
-    static final boolean DEBUG = true;       // hien so diem anh do/cam tren thanh hanh dong
-    static final int    MIN_PIXELS = 6;
-    static final double TOLERANCE = 0.012;   // ti le chieu rong man hinh
-    static final long   LEAD_MS = 90;        // bu tre (tick 20Hz + chup anh)
+    static final int    DOT = 0x25CF;
+    static final int    COLOR_ORANGE = 0xFF763A, COLOR_RED = 0xFF0202;
+    static final double LEAD_MS = 60;          // bu tre mang + tick; chinh neu giat som/tre
     static final long   COOLDOWN_MS = 900;
     static final long   RECAST_DELAY_MS = 1000; // cho bao lau sau khi giat thi tha cau lai
+    static final boolean DEBUG = true;         // hien trang thai tren thanh hanh dong
 
     private KeyBinding toggleKey, probeKey;
-    private boolean probe = false;
-    private int probeShown = 0;
-    private long probeLastShow = 0;
-    private final java.util.Map<String, String> probeLast = new java.util.HashMap<>();
-    private boolean enabled = false;
-    private volatile boolean capturing = false;
-    private volatile long captureStart = 0;
-    private int tickCount = 0, dbgRed = 0, dbgOrg = 0, dbgW = 0, dbgH = 0;
-    private volatile String lastError = "";
+    private boolean enabled = false, probe = false;
+    private int probeShown = 0, tickCount = 0, clicks = 0;
+    private long probeLastShow = 0, lastClick = 0, recastAt = 0, changeTime = 0;
+    private final Map<String, String> probeLast = new HashMap<>();
+    private Field[] textFields;
 
-    private double prevRedX = Double.NaN;
-    private long prevTime = 0, lastClick = 0;
-    private volatile long recastAt = 0;
-    private int clicks = 0;
+    // theo doi
+    private int prevO = -1, prevR = -1;
+    private double vel = 0;                                // chi so / ms (co dau)
 
     @Override
     public void onInitializeClient() {
@@ -58,10 +56,14 @@ public class AutoFishing implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
     }
 
+    private void resetTrack() {
+        prevO = -1; prevR = -1; vel = 0; changeTime = 0;
+    }
+
     private void onTick(MinecraftClient mc) {
         while (toggleKey.wasPressed()) {
             enabled = !enabled;
-            prevRedX = Double.NaN;
+            resetTrack();
             recastAt = 0;
             if (mc.player != null)
                 mc.player.sendMessage(Text.literal("AutoFishing: " + (enabled ? "BAT" : "TAT")), true);
@@ -73,45 +75,117 @@ public class AutoFishing implements ClientModInitializer {
             if (mc.player != null)
                 mc.player.sendMessage(Text.literal("AF probe: " + (probe ? "BAT" : "TAT")), true);
         }
-        if (probe && mc.player != null && mc.inGameHud != null) runProbe(mc);
-        if (enabled && capturing && System.currentTimeMillis() - captureStart > 1500) {
-            capturing = false;
-            lastError = "timeout chup anh";
-        }
-        if (!enabled || mc.player == null || mc.interactionManager == null || capturing) return;
+        if (mc.player == null || mc.inGameHud == null) return;
+        if (probe) runProbe(mc);
+        if (!enabled || mc.interactionManager == null) return;
+
+        long now = System.currentTimeMillis();
         if (recastAt != 0) {
-            if (System.currentTimeMillis() >= recastAt) {
+            if (now >= recastAt) {
                 recastAt = 0;
-                lastClick = System.currentTimeMillis();
+                lastClick = now;
                 mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
             }
             return;
         }
-        if (DEBUG && ++tickCount % 10 == 0)
-            mc.player.sendMessage(Text.literal("AF " + dbgW + "x" + dbgH + " do=" + dbgRed + " cam=" + dbgOrg
-                    + (lastError.isEmpty() ? "" : " loi=" + lastError)), true);
-        if (System.currentTimeMillis() - lastClick < COOLDOWN_MS) return;
-        if (tickCount % SCAN_EVERY_TICKS != 0) return;
+        if (now - lastClick < COOLDOWN_MS) return;
 
-        capturing = true;
-        captureStart = System.currentTimeMillis();
-        ScreenshotRecorder.takeScreenshot(mc.getFramebuffer(), DOWNSCALE, img -> {
-            try (img) {
-                process(mc, img);
-            } catch (Exception e) {
-                lastError = e.getClass().getSimpleName();
-            } finally {
-                capturing = false;
+        int[] d = readDots(mc); // {so cham, chi so cam, chi so do}
+        boolean show = DEBUG && ++tickCount % 10 == 0;
+        if (d == null) {
+            resetTrack();
+            if (show) mc.player.sendMessage(Text.literal("AF: khong thay hang cham"), true);
+            return;
+        }
+        int o = d[1], r = d[2];
+        if (prevO < 0) {
+            prevO = o; prevR = r; changeTime = now;
+            return;
+        }
+        if (r != prevR) { // muc tieu doi cho: vong moi, bo van toc cu
+            vel = 0;
+            prevO = o; prevR = r; changeTime = now;
+            return;
+        }
+        if (o != prevO) {
+            long dt = now - changeTime;
+            if (dt > 0 && dt < 1500) {
+                double nv = (o - prevO) / (double) dt;
+                vel = (vel != 0 && Math.signum(nv) == Math.signum(vel)) ? 0.5 * vel + 0.5 * nv : nv;
             }
-        });
+            changeTime = now;
+        }
+        prevO = o;
+
+        double cur = o, tgt = r;
+        double pred = cur + vel * ((now - changeTime) + LEAD_MS);
+        pred = Math.max(0, Math.min(d[0] - 1, pred));
+        boolean hit = (cur - tgt) * (pred - tgt) <= 0; // trung hoac sap vuot qua
+
+        if (show)
+            mc.player.sendMessage(Text.literal(String.format("AF cam=%d do=%d n=%d v=%.4f",
+                    o, r, d[0], vel)), true);
+
+        if (hit) {
+            lastClick = now;
+            recastAt = now + RECAST_DELAY_MS;
+            resetTrack();
+            mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+            mc.player.sendMessage(Text.literal("AutoFishing: giat #" + (++clicks)), true);
+        }
     }
 
-    // ===== Che do do tim (phim B): in noi dung title/subtitle/actionbar cua server =====
+    // ===== Doc title =====
+    private int[] readDots(MinecraftClient mc) {
+        if (textFields == null) {
+            List<Field> l = new ArrayList<>();
+            for (Field f : mc.inGameHud.getClass().getDeclaredFields()) {
+                if (f.getType() != Text.class) continue;
+                try {
+                    f.setAccessible(true);
+                    l.add(f);
+                } catch (Exception ignored) {
+                }
+            }
+            textFields = l.toArray(new Field[0]);
+        }
+        for (Field f : textFields) {
+            Object v;
+            try {
+                v = f.get(mc.inGameHud);
+            } catch (Exception e) {
+                continue;
+            }
+            if (v == null) continue;
+            int[] r = parse((Text) v);
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    /** Tra {so cham, chi so cham cam, chi so cham do} hoac null neu khong co du ca hai. */
+    private static int[] parse(Text t) {
+        int[] st = {0, -1, -1};
+        t.<Object>visit((style, str) -> {
+            var c = style.getColor();
+            int rgb = c == null ? -1 : c.getRgb();
+            str.codePoints().forEach(cp -> {
+                if (cp != DOT) return;
+                if (rgb == COLOR_ORANGE && st[1] < 0) st[1] = st[0];
+                else if (rgb == COLOR_RED && st[2] < 0) st[2] = st[0];
+                st[0]++;
+            });
+            return Optional.empty();
+        }, Style.EMPTY);
+        return st[1] >= 0 && st[2] >= 0 ? st : null;
+    }
+
+    // ===== Che do do (phim O): in noi dung title/subtitle/actionbar cua server =====
     private void runProbe(MinecraftClient mc) {
         long now = System.currentTimeMillis();
         if (probeShown >= 40 || now - probeLastShow < 400) return;
         int i = 0;
-        for (java.lang.reflect.Field f : mc.inGameHud.getClass().getDeclaredFields()) {
+        for (Field f : mc.inGameHud.getClass().getDeclaredFields()) {
             if (f.getType() != Text.class) continue;
             String key = "T" + (i++) + ":" + f.getName();
             String d;
@@ -137,50 +211,8 @@ public class AutoFishing implements ClientModInitializer {
             var c = style.getColor();
             sb.append('[').append(c == null ? "none" : String.format("%06X", c.getRgb())).append(']');
             str.codePoints().forEach(cp -> sb.append(cp < 128 ? String.valueOf((char) cp) : String.format("<%X>", cp)));
-            return java.util.Optional.empty();
+            return Optional.empty();
         }, Style.EMPTY);
         return sb.toString();
-    }
-
-    private void process(MinecraftClient mc, NativeImage img) {
-        long now = System.currentTimeMillis();
-        int w = img.getWidth(), h = img.getHeight();
-        int xa = (int) (w * X0), xb = (int) (w * X1), ya = (int) (h * Y0), yb = (int) (h * Y1);
-
-        long redSum = 0, redCnt = 0, orgSum = 0, orgCnt = 0;
-        for (int y = ya; y < yb; y += STRIDE) {
-            for (int x = xa; x < xb; x += STRIDE) {
-                int c = img.getColorArgb(x, y);
-                int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
-                if (r > 220 && g < 40 && b < 40) { redSum += x; redCnt++; }
-                else if (r > 230 && g > 100 && g < 150 && b > 40 && b < 100) { orgSum += x; orgCnt++; }
-            }
-        }
-        dbgW = w; dbgH = h; dbgRed = (int) redCnt; dbgOrg = (int) orgCnt;
-        if (redCnt < MIN_PIXELS || orgCnt < MIN_PIXELS) { prevRedX = Double.NaN; return; }
-
-        double redX = (double) redSum / redCnt, targetX = (double) orgSum / orgCnt;
-        double tol = TOLERANCE * w;
-        boolean hit = Math.abs(redX - targetX) <= tol;
-
-        if (!hit && !Double.isNaN(prevRedX) && now > prevTime) {
-            double v = (redX - prevRedX) / (now - prevTime);
-            double predicted = redX + v * LEAD_MS;
-            hit = (redX - targetX) * (predicted - targetX) < 0 || Math.abs(predicted - targetX) <= tol;
-        }
-        prevRedX = redX;
-        prevTime = now;
-
-        if (hit) {
-            lastClick = now;
-            recastAt = now + RECAST_DELAY_MS;
-            prevRedX = Double.NaN;
-            mc.execute(() -> {
-                if (mc.player != null && mc.interactionManager != null) {
-                    mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
-                    mc.player.sendMessage(Text.literal("AutoFishing: giat #" + (++clicks)), true);
-                }
-            });
-        }
     }
 }
