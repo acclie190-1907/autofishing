@@ -26,6 +26,7 @@ public class AutoFishing implements ClientModInitializer {
     static final double TOLERANCE = 0.012;   // ti le chieu rong man hinh
     static final long   LEAD_MS = 90;        // bu tre (tick 20Hz + chup anh)
     static final long   COOLDOWN_MS = 900;
+    static final long   RECAST_DELAY_MS = 1000; // cho bao lau sau khi giat thi tha cau lai
 
     private KeyBinding toggleKey;
     private boolean enabled = false;
@@ -33,6 +34,7 @@ public class AutoFishing implements ClientModInitializer {
 
     private double prevRedX = Double.NaN;
     private long prevTime = 0, lastClick = 0;
+    private volatile long recastAt = 0;
     private int clicks = 0;
 
     @Override
@@ -47,10 +49,19 @@ public class AutoFishing implements ClientModInitializer {
         while (toggleKey.wasPressed()) {
             enabled = !enabled;
             prevRedX = Double.NaN;
+            recastAt = 0;
             if (mc.player != null)
                 mc.player.sendMessage(Text.literal("AutoFishing: " + (enabled ? "BAT" : "TAT")), true);
         }
         if (!enabled || mc.player == null || mc.interactionManager == null || capturing) return;
+        if (recastAt != 0) {
+            if (System.currentTimeMillis() >= recastAt) {
+                recastAt = 0;
+                lastClick = System.currentTimeMillis();
+                mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+            }
+            return;
+        }
         if (System.currentTimeMillis() - lastClick < COOLDOWN_MS) return;
 
         capturing = true;
@@ -94,6 +105,7 @@ public class AutoFishing implements ClientModInitializer {
 
         if (hit) {
             lastClick = now;
+            recastAt = now + RECAST_DELAY_MS;
             prevRedX = Double.NaN;
             mc.execute(() -> {
                 if (mc.player != null && mc.interactionManager != null) {
