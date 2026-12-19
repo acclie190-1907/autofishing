@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "autofishing",
+  "version": "1.0.0",
+  "name": "AutoFishing",
+  "description": "Auto fishing minigame bang xu ly anh.",
+  "environment": "client",
+  "entrypoints": { "client": ["com.example.autofishing.AutoFishing"] },
+  "depends": { "fabricloader": ">=0.18.1", "minecraft": "~1.21.11", "fabric-api": "*", "java": ">=21" }
+}
