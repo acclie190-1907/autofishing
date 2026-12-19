@@ -21,7 +21,10 @@ public class AutoFishing implements ClientModInitializer {
 
     // ===== Cau hinh =====
     static final double X0 = 0.24, X1 = 0.76, Y0 = 0.34, Y1 = 0.50; // vung quet (ti le man hinh)
-    static final int    STRIDE = 2;
+    static final int    STRIDE = 1;
+    static final int    DOWNSCALE = 2;       // chup anh nho di 2 lan cho nhe
+    static final int    SCAN_EVERY_TICKS = 1; // neu van lag: dat 2
+    static final boolean DEBUG = true;       // hien so diem anh do/cam tren thanh hanh dong
     static final int    MIN_PIXELS = 6;
     static final double TOLERANCE = 0.012;   // ti le chieu rong man hinh
     static final long   LEAD_MS = 90;        // bu tre (tick 20Hz + chup anh)
@@ -31,6 +34,9 @@ public class AutoFishing implements ClientModInitializer {
     private KeyBinding toggleKey;
     private boolean enabled = false;
     private volatile boolean capturing = false;
+    private volatile long captureStart = 0;
+    private int tickCount = 0, dbgRed = 0, dbgOrg = 0, dbgW = 0, dbgH = 0;
+    private volatile String lastError = "";
 
     private double prevRedX = Double.NaN;
     private long prevTime = 0, lastClick = 0;
@@ -53,6 +59,10 @@ public class AutoFishing implements ClientModInitializer {
             if (mc.player != null)
                 mc.player.sendMessage(Text.literal("AutoFishing: " + (enabled ? "BAT" : "TAT")), true);
         }
+        if (enabled && capturing && System.currentTimeMillis() - captureStart > 1500) {
+            capturing = false;
+            lastError = "timeout chup anh";
+        }
         if (!enabled || mc.player == null || mc.interactionManager == null || capturing) return;
         if (recastAt != 0) {
             if (System.currentTimeMillis() >= recastAt) {
@@ -62,13 +72,19 @@ public class AutoFishing implements ClientModInitializer {
             }
             return;
         }
+        if (DEBUG && ++tickCount % 10 == 0)
+            mc.player.sendMessage(Text.literal("AF " + dbgW + "x" + dbgH + " do=" + dbgRed + " cam=" + dbgOrg
+                    + (lastError.isEmpty() ? "" : " loi=" + lastError)), true);
         if (System.currentTimeMillis() - lastClick < COOLDOWN_MS) return;
+        if (tickCount % SCAN_EVERY_TICKS != 0) return;
 
         capturing = true;
-        ScreenshotRecorder.takeScreenshot(mc.getFramebuffer(), img -> {
+        captureStart = System.currentTimeMillis();
+        ScreenshotRecorder.takeScreenshot(mc.getFramebuffer(), DOWNSCALE, img -> {
             try (img) {
                 process(mc, img);
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                lastError = e.getClass().getSimpleName();
             } finally {
                 capturing = false;
             }
@@ -89,6 +105,7 @@ public class AutoFishing implements ClientModInitializer {
                 else if (r > 230 && g > 100 && g < 150 && b > 40 && b < 100) { orgSum += x; orgCnt++; }
             }
         }
+        dbgW = w; dbgH = h; dbgRed = (int) redCnt; dbgOrg = (int) orgCnt;
         if (redCnt < MIN_PIXELS || orgCnt < MIN_PIXELS) { prevRedX = Double.NaN; return; }
 
         double redX = (double) redSum / redCnt, targetX = (double) orgSum / orgCnt;
