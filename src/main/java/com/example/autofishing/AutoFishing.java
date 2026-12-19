@@ -5,6 +5,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
+import net.minecraft.item.FishingRodItem;
 import net.minecraft.text.Style;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
@@ -20,32 +21,27 @@ import java.util.Optional;
 
 /**
  * Auto Fishing cho Minecraft 1.21.11 (Fabric, Yarn) - doc truc tiep title cua server, KHONG chup anh.
- * Hang bieu tuong la cac ky tu U+25CF trong title; mau FF763A (cam) va FF0202 (do) la hai cham dac biet.
- * Cham CAM la con tro (di chuyen), cham DO la muc tieu (dich). Cam trung/sap toi do -> chuot phai.
- * Trai tim chi la so co hoi giat truot con lai.
+ * Hang bieu tuong la cac ky tu U+25CF trong title: cham CAM (FF763A) la con tro chay, cham DO (FF0202) la dich.
+ * Khi cham DO bien mat (sau khi da thay no) -> giat can (chuot phai). Trai tim chi la so co hoi con lai.
+ * Mod kiem tra can cau da nem (fishHook != null) hay chua truoc khi nem/thu, nen khong bi lech nhip.
  * Phim V: bat/tat. Phim O: che do do (in title ra chat de kiem tra).
  */
 public class AutoFishing implements ClientModInitializer {
 
     // ===== Cau hinh =====
     static final int    DOT = 0x25CF;
-    static final int    COLOR_ORANGE = 0xFF763A, COLOR_RED = 0xFF0202;
-    static final double LEAD_MS = 60;          // bu tre mang + tick; chinh neu giat som/tre
-    static final long   COOLDOWN_MS = 900;
-    static final long   RECAST_DELAY_MS = 1000; // cho bao lau sau khi giat thi tha cau lai
-    static final long   IDLE_TIMEOUT_MS = 30000; // ko thay cham sau ngan nay thi rut can va nem lai
-    static final boolean DEBUG = true;         // hien trang thai tren thanh hanh dong
+    static final int    COLOR_ORANGE = 0xFF763A, COLOR_RED = 0xFF0202, COLOR_GRAY = 0x555555;
+    static final long   COOLDOWN_MS = 900;      // sau moi lan giat, nghi ngan nay
+    static final long   RECAST_DELAY_MS = 1000; // sau lan bam gan nhat, cho ngan nay roi moi nem lai
+    static final long   IDLE_TIMEOUT_MS = 30000; // da nem can ma ko thay hang cham ngan nay thi thu can ve
+    static final boolean DEBUG = true;          // hien trang thai tren thanh hanh dong
 
     private KeyBinding toggleKey, probeKey;
-    private boolean enabled = false, probe = false;
+    private boolean enabled = false, probe = false, seenRed = false;
     private int probeShown = 0, tickCount = 0, clicks = 0;
-    private long probeLastShow = 0, lastClick = 0, recastAt = 0, changeTime = 0, idleSince = 0;
+    private long probeLastShow = 0, lastClick = 0, idleSince = 0;
     private final Map<String, String> probeLast = new HashMap<>();
     private Field[] textFields;
-
-    // theo doi
-    private int prevO = -1, prevR = -1;
-    private double vel = 0;                                // chi so / ms (co dau)
 
     @Override
     public void onInitializeClient() {
@@ -57,15 +53,11 @@ public class AutoFishing implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
     }
 
-    private void resetTrack() {
-        prevO = -1; prevR = -1; vel = 0; changeTime = 0;
-    }
-
     private void onTick(MinecraftClient mc) {
         while (toggleKey.wasPressed()) {
             enabled = !enabled;
-            resetTrack();
-            recastAt = 0;
+            seenRed = false;
+            lastClick = 0;
             idleSince = System.currentTimeMillis();
             if (mc.player != null)
                 mc.player.sendMessage(Text.literal("AutoFishing: " + (enabled ? "BAT" : "TAT")), true);
@@ -82,72 +74,54 @@ public class AutoFishing implements ClientModInitializer {
         if (!enabled || mc.interactionManager == null) return;
 
         long now = System.currentTimeMillis();
-        if (recastAt != 0) {
-            if (now >= recastAt) {
-                recastAt = 0;
+        boolean show = DEBUG && ++tickCount % 10 == 0;
+        if (!(mc.player.getMainHandStack().getItem() instanceof FishingRodItem)) {
+            if (show) mc.player.sendMessage(Text.literal("AF: khong cam can cau"), true);
+            return;
+        }
+        boolean cast = mc.player.fishHook != null; // can da duoc nem xuong nuoc
+        int[] d = readRow(mc); // {so cham, chi so cam, chi so do} hoac null neu ko co hang cham
+
+        if (show)
+            mc.player.sendMessage(Text.literal(d == null
+                    ? "AF: can=" + (cast ? "da nem" : "dang thu") + ", ko thay hang cham"
+                    : String.format("AF: can=%s cam=%d do=%d n=%d", cast ? "da nem" : "dang thu", d[1], d[2], d[0])), true);
+
+        if (d != null) { // dang choi minigame
+            idleSince = now;
+            if (d[2] >= 0) {          // cham do con -> cho no bien mat
+                seenRed = true;
+                return;
+            }
+            if (seenRed && now - lastClick >= COOLDOWN_MS) { // cham do vua bien mat -> giat
+                seenRed = false;
+                lastClick = now;
+                mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+                mc.player.sendMessage(Text.literal("AutoFishing: giat #" + (++clicks)), true);
+            }
+            return;
+        }
+
+        seenRed = false;
+        if (now - lastClick < COOLDOWN_MS) return;
+        if (!cast) {
+            // can dang thu ve: nem ra (cho RECAST_DELAY sau lan bam truoc de ban tin nem kip toi)
+            if (now - lastClick >= RECAST_DELAY_MS) {
                 lastClick = now;
                 idleSince = now;
                 mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
             }
-            return;
-        }
-        if (now - lastClick < COOLDOWN_MS) return;
-
-        int[] d = readDots(mc); // {so cham, chi so cam, chi so do}
-        boolean show = DEBUG && ++tickCount % 10 == 0;
-        if (d == null) {
-            resetTrack();
-            if (now - idleSince >= IDLE_TIMEOUT_MS) { // qua lau ko thay cham: rut can, lat nua nem lai
-                lastClick = now;
-                recastAt = now + RECAST_DELAY_MS;
-                mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
-                mc.player.sendMessage(Text.literal("AutoFishing: 30s ko thay cham, nem lai"), true);
-                return;
-            }
-            if (show) mc.player.sendMessage(Text.literal("AF: khong thay hang cham"), true);
-            return;
-        }
-        idleSince = now;
-        int o = d[1], r = d[2];
-        if (prevO < 0) {
-            prevO = o; prevR = r; changeTime = now;
-            return;
-        }
-        if (r != prevR) { // muc tieu doi cho: vong moi, bo van toc cu
-            vel = 0;
-            prevO = o; prevR = r; changeTime = now;
-            return;
-        }
-        if (o != prevO) {
-            long dt = now - changeTime;
-            if (dt > 0 && dt < 1500) {
-                double nv = (o - prevO) / (double) dt;
-                vel = (vel != 0 && Math.signum(nv) == Math.signum(vel)) ? 0.5 * vel + 0.5 * nv : nv;
-            }
-            changeTime = now;
-        }
-        prevO = o;
-
-        double cur = o, tgt = r;
-        double pred = cur + vel * ((now - changeTime) + LEAD_MS);
-        pred = Math.max(0, Math.min(d[0] - 1, pred));
-        boolean hit = (cur - tgt) * (pred - tgt) <= 0; // trung hoac sap vuot qua
-
-        if (show)
-            mc.player.sendMessage(Text.literal(String.format("AF cam=%d do=%d n=%d v=%.4f",
-                    o, r, d[0], vel)), true);
-
-        if (hit) {
+        } else if (now - idleSince >= IDLE_TIMEOUT_MS) {
+            // can da nem lau ma ko co gi: thu ve, vong sau tu nem lai
             lastClick = now;
-            recastAt = now + RECAST_DELAY_MS;
-            resetTrack();
+            idleSince = now;
             mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
-            mc.player.sendMessage(Text.literal("AutoFishing: giat #" + (++clicks)), true);
+            mc.player.sendMessage(Text.literal("AutoFishing: 30s ko co gi, thu can"), true);
         }
     }
 
     // ===== Doc title =====
-    private int[] readDots(MinecraftClient mc) {
+    private int[] readRow(MinecraftClient mc) {
         if (textFields == null) {
             List<Field> l = new ArrayList<>();
             for (Field f : mc.inGameHud.getClass().getDeclaredFields()) {
@@ -174,9 +148,9 @@ public class AutoFishing implements ClientModInitializer {
         return null;
     }
 
-    /** Tra {so cham, chi so cham cam, chi so cham do} hoac null neu khong co du ca hai. */
+    /** Tra {so cham, chi so cam (-1 neu ko co), chi so do (-1 neu ko co)} neu text la hang cham minigame, nguoc lai null. */
     private static int[] parse(Text t) {
-        int[] st = {0, -1, -1};
+        int[] st = {0, -1, -1, 0}; // so cham, cam, do, so cham ko phai mau xam (hang phu 555555 bi loai)
         t.<Object>visit((style, str) -> {
             var c = style.getColor();
             int rgb = c == null ? -1 : c.getRgb();
@@ -184,11 +158,12 @@ public class AutoFishing implements ClientModInitializer {
                 if (cp != DOT) return;
                 if (rgb == COLOR_ORANGE && st[1] < 0) st[1] = st[0];
                 else if (rgb == COLOR_RED && st[2] < 0) st[2] = st[0];
+                if (rgb != COLOR_GRAY) st[3]++;
                 st[0]++;
             });
             return Optional.empty();
         }, Style.EMPTY);
-        return st[1] >= 0 && st[2] >= 0 ? st : null;
+        return st[3] >= 5 ? new int[]{st[0], st[1], st[2]} : null;
     }
 
     // ===== Che do do (phim O): in noi dung title/subtitle/actionbar cua server =====
