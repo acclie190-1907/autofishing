@@ -7,6 +7,7 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.texture.NativeImage;
 import net.minecraft.client.util.ScreenshotRecorder;
+import net.minecraft.text.Style;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.Identifier;
@@ -31,7 +32,11 @@ public class AutoFishing implements ClientModInitializer {
     static final long   COOLDOWN_MS = 900;
     static final long   RECAST_DELAY_MS = 1000; // cho bao lau sau khi giat thi tha cau lai
 
-    private KeyBinding toggleKey;
+    private KeyBinding toggleKey, probeKey;
+    private boolean probe = false;
+    private int probeShown = 0;
+    private long probeLastShow = 0;
+    private final java.util.Map<String, String> probeLast = new java.util.HashMap<>();
     private boolean enabled = false;
     private volatile boolean capturing = false;
     private volatile long captureStart = 0;
@@ -48,6 +53,8 @@ public class AutoFishing implements ClientModInitializer {
         KeyBinding.Category cat = KeyBinding.Category.create(Identifier.of("autofishing", "main"));
         toggleKey = KeyBindingHelper.registerKeyBinding(
                 new KeyBinding("key.autofishing.toggle", GLFW.GLFW_KEY_V, cat));
+        probeKey = KeyBindingHelper.registerKeyBinding(
+                new KeyBinding("key.autofishing.probe", GLFW.GLFW_KEY_O, cat));
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
     }
 
@@ -59,6 +66,14 @@ public class AutoFishing implements ClientModInitializer {
             if (mc.player != null)
                 mc.player.sendMessage(Text.literal("AutoFishing: " + (enabled ? "BAT" : "TAT")), true);
         }
+        while (probeKey.wasPressed()) {
+            probe = !probe;
+            probeShown = 0;
+            probeLast.clear();
+            if (mc.player != null)
+                mc.player.sendMessage(Text.literal("AF probe: " + (probe ? "BAT" : "TAT")), true);
+        }
+        if (probe && mc.player != null && mc.inGameHud != null) runProbe(mc);
         if (enabled && capturing && System.currentTimeMillis() - captureStart > 1500) {
             capturing = false;
             lastError = "timeout chup anh";
@@ -89,6 +104,42 @@ public class AutoFishing implements ClientModInitializer {
                 capturing = false;
             }
         });
+    }
+
+    // ===== Che do do tim (phim B): in noi dung title/subtitle/actionbar cua server =====
+    private void runProbe(MinecraftClient mc) {
+        long now = System.currentTimeMillis();
+        if (probeShown >= 40 || now - probeLastShow < 400) return;
+        int i = 0;
+        for (java.lang.reflect.Field f : mc.inGameHud.getClass().getDeclaredFields()) {
+            if (f.getType() != Text.class) continue;
+            String key = "T" + (i++) + ":" + f.getName();
+            String d;
+            try {
+                f.setAccessible(true);
+                Object v = f.get(mc.inGameHud);
+                d = v == null ? "" : describe((Text) v);
+            } catch (Exception e) {
+                d = "ERR " + e.getClass().getSimpleName();
+            }
+            if (!d.isEmpty() && !d.equals(probeLast.get(key))) {
+                probeLast.put(key, d);
+                probeShown++;
+                probeLastShow = now;
+                mc.player.sendMessage(Text.literal(key + " = " + d), false);
+            }
+        }
+    }
+
+    private static String describe(Text t) {
+        StringBuilder sb = new StringBuilder();
+        t.<Object>visit((style, str) -> {
+            var c = style.getColor();
+            sb.append('[').append(c == null ? "none" : String.format("%06X", c.getRgb())).append(']');
+            str.codePoints().forEach(cp -> sb.append(cp < 128 ? String.valueOf((char) cp) : String.format("<%X>", cp)));
+            return java.util.Optional.empty();
+        }, Style.EMPTY);
+        return sb.toString();
     }
 
     private void process(MinecraftClient mc, NativeImage img) {
