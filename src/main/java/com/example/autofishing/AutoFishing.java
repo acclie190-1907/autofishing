@@ -33,12 +33,13 @@ public class AutoFishing implements ClientModInitializer {
     static final double LEAD_MS = 60;          // bu tre mang + tick; chinh neu giat som/tre
     static final long   COOLDOWN_MS = 900;
     static final long   RECAST_DELAY_MS = 1000; // cho bao lau sau khi giat thi tha cau lai
+    static final long   IDLE_TIMEOUT_MS = 30000; // ko thay cham sau ngan nay thi rut can va nem lai
     static final boolean DEBUG = true;         // hien trang thai tren thanh hanh dong
 
     private KeyBinding toggleKey, probeKey;
     private boolean enabled = false, probe = false;
     private int probeShown = 0, tickCount = 0, clicks = 0;
-    private long probeLastShow = 0, lastClick = 0, recastAt = 0, changeTime = 0;
+    private long probeLastShow = 0, lastClick = 0, recastAt = 0, changeTime = 0, idleSince = 0;
     private final Map<String, String> probeLast = new HashMap<>();
     private Field[] textFields;
 
@@ -65,6 +66,7 @@ public class AutoFishing implements ClientModInitializer {
             enabled = !enabled;
             resetTrack();
             recastAt = 0;
+            idleSince = System.currentTimeMillis();
             if (mc.player != null)
                 mc.player.sendMessage(Text.literal("AutoFishing: " + (enabled ? "BAT" : "TAT")), true);
         }
@@ -84,6 +86,7 @@ public class AutoFishing implements ClientModInitializer {
             if (now >= recastAt) {
                 recastAt = 0;
                 lastClick = now;
+                idleSince = now;
                 mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
             }
             return;
@@ -94,9 +97,17 @@ public class AutoFishing implements ClientModInitializer {
         boolean show = DEBUG && ++tickCount % 10 == 0;
         if (d == null) {
             resetTrack();
+            if (now - idleSince >= IDLE_TIMEOUT_MS) { // qua lau ko thay cham: rut can, lat nua nem lai
+                lastClick = now;
+                recastAt = now + RECAST_DELAY_MS;
+                mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+                mc.player.sendMessage(Text.literal("AutoFishing: 30s ko thay cham, nem lai"), true);
+                return;
+            }
             if (show) mc.player.sendMessage(Text.literal("AF: khong thay hang cham"), true);
             return;
         }
+        idleSince = now;
         int o = d[1], r = d[2];
         if (prevO < 0) {
             prevO = o; prevR = r; changeTime = now;
