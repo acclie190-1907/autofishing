@@ -6,6 +6,8 @@ import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.item.FishingRodItem;
+import net.minecraft.item.ItemStack;
+import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Style;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
@@ -39,7 +41,8 @@ public class AutoFishing implements ClientModInitializer {
     private KeyBinding toggleKey, probeKey;
     private boolean enabled = false, probe = false, seenRed = false;
     private int probeShown = 0, tickCount = 0, clicks = 0;
-    private long probeLastShow = 0, lastClick = 0, idleSince = 0;
+    private long probeLastShow = 0, lastClick = 0, idleSince = 0, lastSwap = 0;
+    private int lastRodSlot = -1; // o hotbar vua cam can cau luc mod dang bat
     private final Map<String, String> probeLast = new HashMap<>();
     private Field[] textFields;
 
@@ -58,6 +61,7 @@ public class AutoFishing implements ClientModInitializer {
             enabled = !enabled;
             seenRed = false;
             lastClick = 0;
+            lastRodSlot = -1;
             idleSince = System.currentTimeMillis();
             if (mc.player != null)
                 mc.player.sendMessage(Text.literal("AutoFishing: " + (enabled ? "BAT" : "TAT")), true);
@@ -75,8 +79,19 @@ public class AutoFishing implements ClientModInitializer {
 
         long now = System.currentTimeMillis();
         boolean show = DEBUG && ++tickCount % 10 == 0;
-        if (!(mc.player.getMainHandStack().getItem() instanceof FishingRodItem)) {
-            if (show) mc.player.sendMessage(Text.literal("AF: khong cam can cau"), true);
+        int sel = mc.player.getInventory().getSelectedSlot();
+        if (mc.player.getMainHandStack().getItem() instanceof FishingRodItem) {
+            lastRodSlot = sel;
+        } else {
+            // can vua hong: tay cam dung o hotbar cu da trong -> tim can khac trong nguoi dua vao dung o do
+            if (sel == lastRodSlot && mc.player.getMainHandStack().isEmpty() && mc.currentScreen == null) {
+                if (now - lastSwap >= 500) {
+                    lastSwap = now;
+                    swapInRod(mc, sel);
+                }
+            } else if (show) {
+                mc.player.sendMessage(Text.literal("AF: khong cam can cau"), true);
+            }
             return;
         }
         boolean cast = mc.player.fishHook != null; // can da duoc nem xuong nuoc
@@ -118,6 +133,25 @@ public class AutoFishing implements ClientModInitializer {
             mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
             mc.player.sendMessage(Text.literal("AutoFishing: 30s ko co gi, thu can"), true);
         }
+    }
+
+    /** Tim can cau trong nguoi (uu tien kho do, roi cac o hotbar khac) va dua vao o hotbar dang cam. */
+    private void swapInRod(MinecraftClient mc, int hotbarSlot) {
+        List<ItemStack> st = mc.player.getInventory().getMainStacks(); // 0-8 hotbar, 9-35 kho do
+        int found = -1;
+        for (int i = 9; i < st.size() && found < 0; i++)
+            if (st.get(i).getItem() instanceof FishingRodItem) found = i;
+        for (int i = 0; i < 9 && found < 0; i++)
+            if (i != hotbarSlot && st.get(i).getItem() instanceof FishingRodItem) found = i;
+        if (found < 0) {
+            enabled = false;
+            mc.player.sendMessage(Text.literal("AutoFishing: het can cau, TAT"), true);
+            return;
+        }
+        int slotId = found < 9 ? 36 + found : found; // chi so o trong PlayerScreenHandler
+        mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, slotId, hotbarSlot,
+                SlotActionType.SWAP, mc.player);
+        mc.player.sendMessage(Text.literal("AutoFishing: da thay can moi"), true);
     }
 
     // ===== Doc title =====
