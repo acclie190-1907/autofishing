@@ -4,6 +4,7 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.item.FishingRodItem;
 import net.minecraft.item.ItemStack;
@@ -84,7 +85,8 @@ public class AutoFishing implements ClientModInitializer {
             lastRodSlot = sel;
         } else {
             // can vua hong: tay cam dung o hotbar cu da trong -> tim can khac trong nguoi dua vao dung o do
-            if (sel == lastRodSlot && mc.player.getMainHandStack().isEmpty() && mc.currentScreen == null) {
+            if (sel == lastRodSlot && mc.player.getMainHandStack().isEmpty()
+                    && !(mc.currentScreen instanceof HandledScreen<?>)) { // menu ESC/chat van thay duoc; tui do/ruong thi khong
                 if (now - lastSwap >= 500) {
                     lastSwap = now;
                     swapInRod(mc, sel);
